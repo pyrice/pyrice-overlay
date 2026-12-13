@@ -1,0 +1,75 @@
+#!/bin/sh
+# Clone Hero launcher: routes the game's ALSA-only audio (BASS) through
+# PipeWire without touching the system-wide /etc/asound.conf.
+#
+# A per-user copy of the system alsa.conf is generated on first run (and
+# whenever the system file is newer) with the user-owned global configuration
+# dropped and the default PCM/CTL pointed at the PipeWire ALSA plugin.  Only
+# the game process sees it, through ALSA_CONFIG_PATH.
+#
+# Test-only environment overrides (never needed in normal use):
+#   CLONEHERO_ALSA_SOURCE         source alsa.conf (default /usr/share/alsa/alsa.conf)
+#   CLONEHERO_GENERATE_ONLY=1     print the generated config path and exit
+#                                 instead of starting the game
+
+game_dir=/opt/clonehero
+src=${CLONEHERO_ALSA_SOURCE:-/usr/share/alsa/alsa.conf}
+cache_dir=${XDG_CACHE_HOME:-$HOME/.cache}/clonehero-alsa
+cfg=$cache_dir/alsa.conf
+# Bump when the transformation below changes so old caches are regenerated.
+stamp='# clonehero-launcher generated alsa.conf, generator 1'
+
+warn() { printf 'clonehero: %s\n' "$*" >&2; }
+
+# Writes the transformed config to stdout.  Fails unless every line the
+# transformation depends on is present exactly once in the source.
+generate() {
+	for l in '			"/etc/alsa/conf.d"' \
+		'			"/etc/asound.conf|||/usr/etc/asound.conf"' \
+		'pcm.default cards.pcm.default' \
+		'ctl.default cards.ctl.default'; do
+		[ "$(grep -c -x -F -- "$l" "$src")" -eq 1 ] || {
+			warn "$src lacks the expected line: $l"
+			return 1
+		}
+	done
+	printf '%s\n' "$stamp"
+	sed \
+		-e '/^[[:space:]]*"\/etc\/alsa\/conf\.d"$/d' \
+		-e '/^[[:space:]]*"\/etc\/asound\.conf|||\/usr\/etc\/asound\.conf"$/d' \
+		-e 's|^pcm\.default cards\.pcm\.default$|pcm.default {\n\ttype pipewire\n\thint.description "PipeWire (Clone Hero)"\n}|' \
+		-e 's|^ctl\.default cards\.ctl\.default$|ctl.default {\n\ttype pipewire\n}|' \
+		"$src"
+}
+
+ensure_config() {
+	[ -r "$src" ] || { warn "cannot read $src"; return 1; }
+	if [ -f "$cfg" ] && [ ! "$src" -nt "$cfg" ] \
+		&& [ "$(head -n 1 "$cfg")" = "$stamp" ]; then
+		return 0
+	fi
+	mkdir -p "$cache_dir" || return 1
+	tmp=$(mktemp "$cache_dir/alsa.conf.XXXXXX") || return 1
+	if generate >"$tmp" \
+		&& [ "$(grep -c -x 'pcm\.default {' "$tmp")" -eq 1 ] \
+		&& [ "$(grep -c -x 'ctl\.default {' "$tmp")" -eq 1 ] \
+		&& ! grep -q -e '^[[:space:]]*"/etc/alsa/conf\.d"$' -e '^[[:space:]]*"/etc/asound\.conf' "$tmp" \
+		&& chmod 0644 "$tmp" \
+		&& mv -f "$tmp" "$cfg"; then
+		return 0
+	fi
+	rm -f "$tmp"
+	return 1
+}
+
+if ensure_config; then
+	ALSA_CONFIG_PATH=$cfg
+	export ALSA_CONFIG_PATH
+	[ -n "${CLONEHERO_GENERATE_ONLY:-}" ] && { printf '%s\n' "$cfg"; exit 0; }
+else
+	warn "could not prepare the PipeWire ALSA config; starting with the system ALSA configuration"
+	[ -n "${CLONEHERO_GENERATE_ONLY:-}" ] && exit 1
+fi
+
+cd "$game_dir" || exit 1
+exec "$game_dir/clonehero" "$@"
