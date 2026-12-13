@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+  <maintainer type="person">
+    <email>andersson.kent@gmail.com</email>
+    <name>Kent Andersson</name>
+  </maintainer>
+  <upstream>
+    <remote-id type="github">clonehero-game/releases</remote-id>
+  </upstream>
+  <longdescription>
+    Clone Hero is a free rhythm game for guitar-style controllers, drums and
+    keyboards, playing custom song charts. This package installs the upstream
+    prebuilt Linux x86_64 standalone build (a Unity IL2CPP player) under
+    /opt/clonehero. The game is proprietary freeware; its EULA forbids
+    redistribution, so the sources are fetched directly from upstream.
+  </longdescription>
+</pkgmetadata>
