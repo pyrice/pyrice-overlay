@@ -1,0 +1,9 @@
+[Unit]
+Description=Read DP-to-HDMI converter registers until the first screen blank has passed
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/pcon-wakefix
+
+[Install]
+WantedBy=multi-user.target

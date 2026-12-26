@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>andersson.kent@gmail.com</email>
+		<name>Kent Andersson</name>
+	</maintainer>
+	<longdescription>
+		Workaround for a display that stays black on the first wake after boot
+		behind a PCON, a DisplayPort-to-HDMI protocol converter (the chip that
+		turns a graphics card's DisplayPort signal into HDMI). A service reads
+		the converter's DPCD registers every few seconds, through a small
+		read-only kernel module, until the first screen blank and wake have
+		passed. Converters are detected at run time. The underlying cause is not
+		established.
+	</longdescription>
+	<upstream>
+		<remote-id type="github">pyrice/pyrice-overlay</remote-id>
+	</upstream>
+</pkgmetadata>
