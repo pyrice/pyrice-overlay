@@ -1,0 +1,327 @@
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 6594f07..a3062dd 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -576,6 +576,8 @@ pub fn run() {
+         net::ai_http_stream,
+         modules::ai_sessions::ai_session_load,
+         modules::ai_sessions::ai_session_save,
++        modules::primary_selection::primary_selection_read,
++        modules::primary_selection::primary_selection_write,
+     ];
+ 
+     let secrets_state = secrets::SecretsState::new(&context.config().identifier);
+@@ -757,7 +759,9 @@ pub fn run() {
+             }
+             match invoke.message.command() {
+                 "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
+-                | "pty_write" => raw_handler(invoke),
++                | "pty_write" | "primary_selection_read" | "primary_selection_write" => {
++                    raw_handler(invoke)
++                }
+                 "ai_session_create"
+                 | "ai_generate_commit_message"
+                 | "ai_cancel_inline"
+diff --git a/src-tauri/src/modules/mod.rs b/src-tauri/src/modules/mod.rs
+index 5698065..4ca6abf 100644
+--- a/src-tauri/src/modules/mod.rs
++++ b/src-tauri/src/modules/mod.rs
+@@ -24,6 +24,7 @@ pub mod net;
+ pub mod notices;
+ pub mod orchestration;
+ pub mod palette;
++pub mod primary_selection;
+ pub mod proc;
+ pub mod pty;
+ pub mod runtime;
+diff --git a/src-tauri/src/modules/primary_selection.rs b/src-tauri/src/modules/primary_selection.rs
+new file mode 100644
+index 0000000..5b644cc
+--- /dev/null
++++ b/src-tauri/src/modules/primary_selection.rs
+@@ -0,0 +1,22 @@
++//! The X11/Wayland PRIMARY selection for the canvas terminal. Commands are
++//! synchronous on purpose: GTK must be called from the main thread.
++
++#[tauri::command]
++pub fn primary_selection_read() -> Option<String> {
++    #[cfg(target_os = "linux")]
++    {
++        gtk::Clipboard::get(&gtk::gdk::SELECTION_PRIMARY)
++            .wait_for_text()
++            .map(Into::into)
++    }
++    #[cfg(not(target_os = "linux"))]
++    None
++}
++
++#[tauri::command]
++pub fn primary_selection_write(text: String) {
++    #[cfg(target_os = "linux")]
++    gtk::Clipboard::get(&gtk::gdk::SELECTION_PRIMARY).set_text(&text);
++    #[cfg(not(target_os = "linux"))]
++    let _ = text;
++}
+diff --git a/web/src/features/terminal/ghostty/ghosttySession.ts b/web/src/features/terminal/ghostty/ghosttySession.ts
+index 68e0950..e1aca19 100644
+--- a/web/src/features/terminal/ghostty/ghosttySession.ts
++++ b/web/src/features/terminal/ghostty/ghosttySession.ts
+@@ -14,6 +14,7 @@ import { loadSessionRenderer } from "@/features/terminal/ghostty/loadSessionRend
+ import { initializeSessionGeneration as startSessionInitialization } from "@/features/terminal/ghostty/sessionInitialization";
+ import { BoundedPtyWriter } from "@/features/terminal/lib/BoundedPtyWriter";
+ import { LatestClipboardWrite } from "@/features/terminal/lib/LatestClipboardWrite";
++import { linuxPrimarySelectionAccess } from "@/features/terminal/lib/primarySelection";
+ import {
+   forgetLeafPresentation,
+   setLeafPresentation,
+@@ -1016,6 +1017,9 @@ function createGhosttyInput(
+     onText: (text) => insertPromptText(text, "type"),
+     onPaste: insertPromptText,
+     getSelection: () => surface.getSelection(),
++    getSelectionAsync: () =>
++      model.selectionTextAsync ? surface.getSelectionAsync() : null,
++    primarySelection: linuxPrimarySelectionAccess(),
+     onCopy: () => {
+       const text =
+         (model.selectionTextAsync && surface.getSelectionAsync()) ??
+diff --git a/web/src/features/terminal/ghostty/input/GhosttyInputController.ts b/web/src/features/terminal/ghostty/input/GhosttyInputController.ts
+index a958156..408faed 100644
+--- a/web/src/features/terminal/ghostty/input/GhosttyInputController.ts
++++ b/web/src/features/terminal/ghostty/input/GhosttyInputController.ts
+@@ -1,6 +1,10 @@
+ import { pendingNativeWrite } from "@/core/textClipboard";
+ import type { ImeAnchor } from "@/features/terminal/ghostty/input/ImeAnchor";
+ import type { TerminalMouse } from "@/features/terminal/ghostty/input/TerminalMouse";
++import {
++  LinuxPrimarySelection,
++  type PrimarySelectionAccess,
++} from "@/features/terminal/ghostty/input/linuxPrimarySelection";
+ import { TerminalInputProxy } from "@/features/terminal/ghostty/input/TerminalInputProxy";
+ import { TerminalNativeSelection } from "@/features/terminal/ghostty/input/TerminalNativeSelection";
+ import {
+@@ -61,6 +65,10 @@ export type GhosttyInputControllerOptions = {
+   readonly onData: (bytes: Uint8Array, paste?: boolean) => void;
+   readonly onCopy: () => boolean;
+   readonly getSelection?: () => string | null;
++  /** The whole selection, including scrollback the model reads asynchronously. */
++  readonly getSelectionAsync?: () => Promise<string> | null;
++  /** Linux only: the PRIMARY selection, for select and middle-click paste. */
++  readonly primarySelection?: PrimarySelectionAccess;
+   /** Let the prompt capture its target before an asynchronous clipboard read. */
+   readonly onPaste?: (text: PasteSnapshot) => boolean;
+   readonly onText?: (text: string) => boolean;
+@@ -79,6 +87,7 @@ export class GhosttyInputController {
+   private readonly encoder = new TextEncoder();
+   private readonly isMac: boolean;
+   private readonly proxy: TerminalInputProxy;
++  private readonly primary: LinuxPrimarySelection | null;
+   private imeAnchor: ImeAnchor | null = null;
+   private mouse: TerminalMouse | null = null;
+   private readonly nativeSelection: TerminalNativeSelection | null;
+@@ -134,6 +143,16 @@ export class GhosttyInputController {
+           isMac: this.isMac,
+         })
+       : null;
++    this.primary = options.primarySelection
++      ? new LinuxPrimarySelection({
++          ...options.primarySelection,
++          target: options.pointerTarget,
++          mouseTracking: () => options.model.modes().mouseTracking,
++          selectedText: () =>
++            options.getSelectionAsync?.() ?? options.getSelection?.() ?? null,
++          paste: (text) => this.paste(text),
++        })
++      : null;
+     for (const [target, type, listener, listenerOptions] of this.listeners())
+       target.addEventListener(type, listener, listenerOptions);
+     this.loadCold(
+@@ -230,6 +249,7 @@ export class GhosttyInputController {
+     this.imeAnchor?.end();
+     this.mouse?.dispose();
+     this.nativeSelection?.dispose();
++    this.primary?.dispose();
+     this.proxy.dispose();
+     this.pressedKeys.clear();
+     for (const [target, type, listener] of this.listeners())
+@@ -621,6 +641,10 @@ export class GhosttyInputController {
+ 
+   private readonly handlePaste = (event: ClipboardEvent | InputEvent): void => {
+     if (event.defaultPrevented) return;
++    if (this.primary?.suppressesNativePaste()) {
++      consume(event);
++      return;
++    }
+     const text = terminalPasteSnapshot(
+       "clipboardData" in event
+         ? event.clipboardData?.getData("text/plain")
+diff --git a/web/src/features/terminal/ghostty/input/linuxPrimarySelection.ts b/web/src/features/terminal/ghostty/input/linuxPrimarySelection.ts
+new file mode 100644
+index 0000000..4999350
+--- /dev/null
++++ b/web/src/features/terminal/ghostty/input/linuxPrimarySelection.ts
+@@ -0,0 +1,63 @@
++// The terminal is a canvas, so WebKitGTK neither publishes its selection as the
++// PRIMARY selection nor pastes PRIMARY into it correctly: the paste event of a
++// middle click carries CLIPBOARD. Both directions go through GTK instead.
++const NATIVE_PASTE_WINDOW_MS = 500;
++
++export type PrimarySelectionAccess = {
++  readonly read: () => Promise<string | null>;
++  readonly write: (text: string) => Promise<unknown>;
++};
++
++export type LinuxPrimarySelectionOptions = PrimarySelectionAccess & {
++  readonly target: HTMLElement;
++  readonly mouseTracking: () => boolean;
++  readonly selectedText: () => Promise<string> | string | null;
++  readonly paste: (text: Promise<string | null>) => void;
++};
++
++export class LinuxPrimarySelection {
++  private suppressUntil = 0;
++
++  constructor(private readonly options: LinuxPrimarySelectionOptions) {
++    options.target.addEventListener("mouseup", this.middleRelease, true);
++    options.target.addEventListener("pointerup", this.selectionRelease);
++  }
++
++  dispose(): void {
++    const { target } = this.options;
++    target.removeEventListener("mouseup", this.middleRelease, true);
++    target.removeEventListener("pointerup", this.selectionRelease);
++  }
++
++  /** True while WebKit's own middle-click paste must be dropped. */
++  suppressesNativePaste(): boolean {
++    return Date.now() < this.suppressUntil;
++  }
++
++  private ownedByProgram(event: MouseEvent): boolean {
++    return this.options.mouseTracking() && !event.shiftKey;
++  }
++
++  private readonly middleRelease = (event: MouseEvent): void => {
++    if (event.button !== 1) return;
++    this.suppressUntil = Date.now() + NATIVE_PASTE_WINDOW_MS;
++    if (this.ownedByProgram(event)) return;
++    event.preventDefault();
++    this.options.paste(this.options.read());
++  };
++
++  private readonly selectionRelease = (event: MouseEvent): void => {
++    if (event.button !== 0 || this.ownedByProgram(event)) return;
++    // The selection controller finishes the range in its own pointerup handler.
++    setTimeout(() => void this.publish(), 0);
++  };
++
++  private async publish(): Promise<void> {
++    try {
++      const text = await this.options.selectedText();
++      if (text) await this.options.write(text);
++    } catch (error) {
++      console.warn("Terax: could not publish the primary selection", error);
++    }
++  }
++}
+diff --git a/web/src/features/terminal/ghostty/input/tests/linuxPrimarySelection.test.ts b/web/src/features/terminal/ghostty/input/tests/linuxPrimarySelection.test.ts
+new file mode 100644
+index 0000000..c7a82a3
+--- /dev/null
++++ b/web/src/features/terminal/ghostty/input/tests/linuxPrimarySelection.test.ts
+@@ -0,0 +1,78 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { LinuxPrimarySelection } from "../linuxPrimarySelection";
++
++const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
++
++function setup(
++  overrides: { tracking?: boolean; selection?: string | null } = {},
++) {
++  const target = document.createElement("div");
++  const read = vi.fn(() => Promise.resolve<string | null>("from primary"));
++  const write = vi.fn(() => Promise.resolve());
++  const paste = vi.fn();
++  const controller = new LinuxPrimarySelection({
++    target,
++    read,
++    write,
++    paste,
++    mouseTracking: () => overrides.tracking ?? false,
++    selectedText: () =>
++      overrides.selection === undefined ? "picked" : overrides.selection,
++  });
++  const mouse = (type: string, button: number, init: MouseEventInit = {}) => {
++    const event = new MouseEvent(type, { button, cancelable: true, ...init });
++    target.dispatchEvent(event);
++    return event;
++  };
++  return { controller, read, write, paste, mouse };
++}
++
++describe("LinuxPrimarySelection", () => {
++  afterEach(() => vi.useRealTimers());
++
++  it("pastes the primary selection on middle release", async () => {
++    const { paste, mouse, controller } = setup();
++    const event = mouse("mouseup", 1);
++    expect(event.defaultPrevented).toBe(true);
++    await expect(paste.mock.calls[0][0]).resolves.toBe("from primary");
++    expect(controller.suppressesNativePaste()).toBe(true);
++  });
++
++  it("suppresses the native paste only briefly", () => {
++    vi.useFakeTimers();
++    const { mouse, controller } = setup();
++    expect(controller.suppressesNativePaste()).toBe(false);
++    mouse("mouseup", 1);
++    vi.advanceTimersByTime(1000);
++    expect(controller.suppressesNativePaste()).toBe(false);
++  });
++
++  it("leaves the middle button to a program that tracks the mouse", () => {
++    const { paste, mouse } = setup({ tracking: true });
++    mouse("mouseup", 1);
++    expect(paste).not.toHaveBeenCalled();
++    mouse("mouseup", 1, { shiftKey: true });
++    expect(paste).toHaveBeenCalledTimes(1);
++  });
++
++  it("publishes a finished selection", async () => {
++    const { write, mouse } = setup();
++    mouse("pointerup", 0);
++    await flush();
++    expect(write).toHaveBeenCalledWith("picked");
++  });
++
++  it("keeps the primary selection when nothing is selected", async () => {
++    const { write, mouse } = setup({ selection: null });
++    mouse("pointerup", 0);
++    await flush();
++    expect(write).not.toHaveBeenCalled();
++  });
++
++  it("stops listening when disposed", () => {
++    const { paste, mouse, controller } = setup();
++    controller.dispose();
++    mouse("mouseup", 1);
++    expect(paste).not.toHaveBeenCalled();
++  });
++});
+diff --git a/web/src/features/terminal/lib/primarySelection.ts b/web/src/features/terminal/lib/primarySelection.ts
+new file mode 100644
+index 0000000..48b9052
+--- /dev/null
++++ b/web/src/features/terminal/lib/primarySelection.ts
+@@ -0,0 +1,12 @@
++import type { PrimarySelectionAccess } from "@/features/terminal/ghostty/input/linuxPrimarySelection";
++import { invoke, isTauri } from "@tauri-apps/api/core";
++
++export function linuxPrimarySelectionAccess():
++  | PrimarySelectionAccess
++  | undefined {
++  if (!isTauri() || !/Linux/.test(navigator.userAgent)) return undefined;
++  return {
++    read: () => invoke<string | null>("primary_selection_read"),
++    write: (text) => invoke("primary_selection_write", { text }),
++  };
++}
