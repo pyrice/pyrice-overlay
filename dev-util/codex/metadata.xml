@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>andersson.kent@gmail.com</email>
+		<name>Kent Andersson</name>
+	</maintainer>
+	<longdescription>
+		Codex CLI is OpenAI's coding agent for the terminal. It reads and edits a
+		code base and runs commands inside a bubblewrap sandbox.
+	</longdescription>
+	<upstream>
+		<bugs-to>https://github.com/openai/codex/issues</bugs-to>
+		<remote-id type="github">openai/codex</remote-id>
+	</upstream>
+</pkgmetadata>
